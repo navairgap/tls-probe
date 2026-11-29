@@ -34,6 +34,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="comma-separated ALPN protocols to offer, e.g. h2,http/1.1")
     parser.add_argument("--ca-file", default=None, metavar="PATH",
                         help="verify against PEM certificates in PATH instead of the system trust store")
+    parser.add_argument("--sni", default=None, metavar="NAME",
+                        help="override the SNI and hostname-verification identity for diagnostics")
     parser.add_argument("--insecure", action="store_true",
                         help="disable certificate verification for diagnostics only")
     args = parser.parse_args(argv)
@@ -44,7 +46,7 @@ def main(argv: list[str] | None = None) -> int:
     alpn = [name.strip() for name in args.alpn.split(",")] if args.alpn else None
     try:
         result = probe(args.host, args.port, args.timeout, args.handshake_timeout,
-                       args.insecure, alpn, args.ca_file)
+                       args.insecure, alpn, args.ca_file, args.sni)
     except ValueError as exc:
         parser.error(str(exc))
     print(json.dumps(result, sort_keys=True, indent=2))

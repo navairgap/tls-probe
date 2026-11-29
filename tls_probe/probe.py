@@ -48,30 +48,41 @@ def _validate(host: str, port: int, timeout: float, handshake_timeout: float) ->
     _validate_timeout("handshake_timeout", handshake_timeout)
 
 
+def _validate_sni(sni_name: str | None) -> None:
+    if sni_name is None:
+        return
+    if not isinstance(sni_name, str) or not sni_name or sni_name != sni_name.strip():
+        raise ValueError("sni must be a non-empty DNS hostname")
+    if any(ch.isspace() or ch in "/?#@" for ch in sni_name):
+        raise ValueError("sni must not contain URL paths, credentials or whitespace")
+
+
 def _now_rfc3339() -> str:
     return _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
 def _result(host: str, port: int, insecure: bool, sni: str | None,
-            **fields: object) -> dict[str, object]:
+            verification_name: str, **fields: object) -> dict[str, object]:
     """Assemble the versioned result envelope shared by all outcomes."""
     result: dict[str, object] = {
         "schema_version": SCHEMA_VERSION,
         "tool": {"name": "tls-probe", "version": __version__},
         "observed_at": _now_rfc3339(),
-        "target": {"host": host, "port": port, "sni": sni, "verification_name": host},
+        "target": {"host": host, "port": port, "sni": sni,
+                   "verification_name": verification_name},
         "verification": "disabled" if insecure else "enabled",
     }
     result.update(fields)
     return result
 
 
-def _error_result(host: str, port: int, insecure: bool, sni: str | None, phase: str,
+def _error_result(host: str, port: int, insecure: bool, sni: str | None,
+                  verification_name: str, phase: str,
                   address: str | None, address_family: str | None,
                   timings: dict[str, float | None], error: dict[str, object],
                   certificate: dict | None = None) -> dict[str, object]:
     return _result(
-        host, port, insecure, sni,
+        host, port, insecure, sni, verification_name,
         status="error",
         connected=False,
         connection={
@@ -180,11 +191,13 @@ def context_of(insecure: bool, ca_file: str | None = None) -> ssl.SSLContext:
 
 def probe(host: str, port: int = 443, timeout: float = 3.0,
           handshake_timeout: float | None = None, insecure: bool = False,
-          alpn: list[str] | None = None, ca_file: str | None = None) -> dict[str, object]:
+          alpn: list[str] | None = None, ca_file: str | None = None,
+          sni_name: str | None = None) -> dict[str, object]:
     """Perform one TLS handshake. Certificate verification is on by default."""
     hs_timeout = _validate_timeout("handshake_timeout", handshake_timeout) \
         if handshake_timeout is not None else timeout
     _validate(host, port, timeout, hs_timeout)
+    _validate_sni(sni_name)
     if alpn is not None and (not isinstance(alpn, list) or not alpn
                              or not all(isinstance(p, str) and p for p in alpn)):
         raise ValueError("alpn must be a non-empty list of protocol names")
@@ -194,8 +207,11 @@ def probe(host: str, port: int = 443, timeout: float = 3.0,
     except ValueError:
         ip_literal = None
 
+    # The verification identity is the operator's configured target unless an
+    # explicit SNI override is supplied; overrides are always reported.
+    verification_name = sni_name or host
     # For IP literals no SNI is sent and the certificate must match the IP.
-    sni = None if ip_literal is not None else host
+    sni = None if ip_literal is not None else verification_name
     timings: dict[str, float | None] = {"resolve": None, "connect": None,
                                         "handshake": None, "total": None}
     address = None
@@ -208,7 +224,7 @@ def probe(host: str, port: int = 443, timeout: float = 3.0,
         timings["resolve"] = _elapsed(resolve_start)
     except (socket.gaierror, OSError) as exc:
         timings["total"] = _elapsed(probe_start)
-        return _error_result(host, port, insecure, sni, "resolve", address, address_family,
+        return _error_result(host, port, insecure, sni, verification_name, "resolve", address, address_family,
                              _round_timings(timings),
                              make_error(classify_transport_error(exc, "connect"), str(exc)))
 
@@ -243,7 +259,7 @@ def probe(host: str, port: int = 443, timeout: float = 3.0,
         timings["total"] = _elapsed(probe_start)
         error = make_error(classify_transport_error(last_error or OSError("connect failed"),
                                                     "connect"), str(last_error))
-        return _error_result(host, port, insecure, sni, "connect", address, address_family,
+        return _error_result(host, port, insecure, sni, verification_name, "connect", address, address_family,
                              _round_timings(timings), error)
 
     hs_deadline = time.monotonic() + hs_timeout
@@ -253,7 +269,7 @@ def probe(host: str, port: int = 443, timeout: float = 3.0,
     if alpn:
         context.set_alpn_protocols(alpn)
     try:
-        with context.wrap_socket(sock, server_hostname=host) as tls:
+        with context.wrap_socket(sock, server_hostname=verification_name) as tls:
             timings["handshake"] = _elapsed(handshake_start)
             timings["total"] = _elapsed(probe_start)
             cert = tls.getpeercert()
@@ -275,7 +291,7 @@ def probe(host: str, port: int = 443, timeout: float = 3.0,
             }
             certificate.update(validity_fields(certificate))
             return _result(
-                host, port, insecure, sni,
+                host, port, insecure, sni, verification_name,
                 status="success",
                 connected=True,
                 connection={"phase": "complete", "resolved_address": address,
@@ -296,12 +312,12 @@ def probe(host: str, port: int = 443, timeout: float = 3.0,
         category = classify_certificate_error(exc)
         presented = _fetch_presented(host, port, timeout, hs_timeout)
         certificate = _presented_verdict(presented, category, host) if presented else None
-        return _error_result(host, port, insecure, sni, "handshake", address, address_family,
+        return _error_result(host, port, insecure, sni, verification_name, "handshake", address, address_family,
                              _round_timings(timings), make_error(category, str(exc)),
                              certificate=certificate)
     except (ssl.SSLError, TimeoutError, socket.timeout, OSError) as exc:
         timings["handshake"] = _elapsed(handshake_start)
         timings["total"] = _elapsed(probe_start)
-        return _error_result(host, port, insecure, sni, "handshake", address, address_family,
+        return _error_result(host, port, insecure, sni, verification_name, "handshake", address, address_family,
                              _round_timings(timings),
                              make_error(classify_transport_error(exc, "handshake"), str(exc)))

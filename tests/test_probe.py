@@ -306,6 +306,21 @@ class TlsProbeTests(unittest.TestCase):
         self.assertEqual(context_factory.call_args.kwargs.get("cafile"),
                          "/tmp/test-ca.pem")
 
+    def test_sni_override_is_explicit_in_output_and_clienthello(self):
+        context = FakeContext()
+        with patched_network(context=context):
+            result = probe_module.probe("example.invalid", 443, 1.5,
+                                        sni_name="internal.name")
+        self.assertEqual(context.server_hostname, "internal.name")
+        self.assertEqual(result["target"]["host"], "example.invalid")
+        self.assertEqual(result["target"]["sni"], "internal.name")
+        self.assertEqual(result["target"]["verification_name"], "internal.name")
+
+    def test_rejects_invalid_sni_overrides(self):
+        for sni in ("", " ", "https://x.test", "user@x.test", "x y"):
+            with self.subTest(sni=sni), self.assertRaises(ValueError):
+                probe_module.probe("example.com", sni_name=sni)
+
     def test_certificate_reports_validity_and_expiry(self):
         with patched_network():
             result = probe_module.probe("example.invalid", 443, 1.5)
