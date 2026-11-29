@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 
-import tls_probe
+import tls_probe.probe as probe_module
 
 
 class FakeRawSocket:
@@ -47,21 +47,21 @@ class TlsProbeTests(unittest.TestCase):
     def test_validates_target_before_opening_socket(self):
         for host in ("", " example.com", "https://example.com", "user@example.com"):
             with self.subTest(host=host), self.assertRaises(ValueError):
-                tls_probe.probe(host)
-        with patch.object(tls_probe.socket, "create_connection") as connect:
+                probe_module.probe(host)
+        with patch.object(probe_module.socket, "create_connection") as connect:
             with self.assertRaises(ValueError):
-                tls_probe.probe("example.com", port=65536)
+                probe_module.probe("example.com", port=65536)
             connect.assert_not_called()
 
     def test_rejects_nonfinite_and_boolean_timeouts(self):
         for timeout in (0, -1, float("inf"), float("nan"), True):
             with self.subTest(timeout=timeout), self.assertRaises(ValueError):
-                tls_probe.probe("example.com", timeout=timeout)
+                probe_module.probe("example.com", timeout=timeout)
 
     def test_verified_success_returns_protocol_cipher_and_fingerprint(self):
-        with patch.object(tls_probe.ssl, "create_default_context", return_value=FakeContext()):
-            with patch.object(tls_probe.socket, "create_connection", return_value=FakeRawSocket()) as connect:
-                result = tls_probe.probe("example.invalid", 443, 1.5)
+        with patch.object(probe_module.ssl, "create_default_context", return_value=FakeContext()):
+            with patch.object(probe_module.socket, "create_connection", return_value=FakeRawSocket()) as connect:
+                result = probe_module.probe("example.invalid", 443, 1.5)
         self.assertTrue(result["ok"])
         self.assertEqual(result["tls_version"], "TLSv1.3")
         self.assertEqual(result["cipher_bits"], 128)
@@ -71,9 +71,9 @@ class TlsProbeTests(unittest.TestCase):
 
     def test_handshake_error_is_reported_as_data(self):
         import ssl
-        with patch.object(tls_probe.ssl, "create_default_context", return_value=FakeContext()):
-            with patch.object(tls_probe.socket, "create_connection", side_effect=ssl.SSLError("bad handshake")):
-                result = tls_probe.probe("example.invalid")
+        with patch.object(probe_module.ssl, "create_default_context", return_value=FakeContext()):
+            with patch.object(probe_module.socket, "create_connection", side_effect=ssl.SSLError("bad handshake")):
+                result = probe_module.probe("example.invalid")
         self.assertFalse(result["ok"])
         self.assertEqual(result["category"], "connection_or_handshake")
 

@@ -1,0 +1,39 @@
+"""Command-line interface for tls-probe."""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+
+from tls_probe.probe import probe
+
+
+def positive_timeout(value: str) -> float:
+    try:
+        result = float(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("timeout must be a positive number") from exc
+    if not math.isfinite(result) or not 0 < result <= 30:
+        raise argparse.ArgumentTypeError("timeout must be finite and between 0 and 30 seconds")
+    return result
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="tls-probe", description="Inspect TLS on one explicitly supplied host and port.")
+    parser.add_argument("host", help="one explicitly selected host or IP address")
+    parser.add_argument("-p", "--port", type=int, default=443)
+    parser.add_argument("-t", "--timeout", type=positive_timeout, default=3.0)
+    parser.add_argument("--insecure", action="store_true",
+                        help="disable certificate verification for diagnostics only")
+    args = parser.parse_args(argv)
+    try:
+        result = probe(args.host, args.port, args.timeout, args.insecure)
+    except ValueError as exc:
+        parser.error(str(exc))
+    print(json.dumps(result, sort_keys=True, indent=2))
+    return 0 if result["ok"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
