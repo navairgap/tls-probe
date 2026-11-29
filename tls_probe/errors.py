@@ -35,8 +35,10 @@ DEFAULT_MESSAGES = {
     INTERNAL_ERROR: "an unexpected internal error occurred",
 }
 
-# OpenSSL certificate verify codes that identify which check failed.
-_VERIFY_CODES_HOSTNAME = frozenset({61, 62, 63})  # IP, hostname, legacy IP/name mismatch
+# OpenSSL certificate verify codes that identify which check failed. Codes
+# 61/62 are the classic hostname/IP mismatches; newer OpenSSL reports IP
+# address mismatch as 64.
+_VERIFY_CODES_HOSTNAME = frozenset({61, 62, 63, 64})
 _VERIFY_CODES_EXPIRED = frozenset({10})  # X509_V_ERR_CERT_HAS_EXPIRED
 
 

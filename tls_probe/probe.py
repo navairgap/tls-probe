@@ -119,7 +119,7 @@ def _decode_der(der: bytes) -> dict | None:
     try:
         handle, path = tempfile.mkstemp(suffix=".pem")
         with os.fdopen(handle, "wb") as pem:
-            pem.write(ssl.DER_cert_to_PEM_cert(der))
+            pem.write(ssl.DER_cert_to_PEM_cert(der).encode("ascii"))
         return decoder(path)
     except Exception:
         return None
@@ -143,7 +143,8 @@ def _fetch_presented(host: str, port: int, connect_timeout: float,
             context.verify_mode = ssl.CERT_NONE
             with context.wrap_socket(raw, server_hostname=host) as tls:
                 der = tls.getpeercert(binary_form=True)
-                return _decode_der(der), der
+                parsed = _decode_der(der)
+                return (parsed, der) if parsed else None
     except (OSError, ssl.SSLError):
         return None
 
