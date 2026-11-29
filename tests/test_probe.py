@@ -44,6 +44,9 @@ class FakeTlsSocket:
     def cipher(self):
         return ("TLS_AES_128_GCM_SHA256", "TLSv1.3", 128)
 
+    def selected_alpn_protocol(self):
+        return None
+
     def getpeercert(self, binary_form=False):
         if binary_form:
             return b"synthetic-certificate"
@@ -57,6 +60,9 @@ class FakeTlsSocket:
 
 
 class FakeContext:
+    def set_alpn_protocols(self, protocols):
+        self.alpn_protocols = protocols
+
     def wrap_socket(self, raw, server_hostname):
         self.server_hostname = server_hostname
         return FakeTlsSocket()
@@ -198,6 +204,27 @@ class TlsProbeTests(unittest.TestCase):
             result = probe_module.probe("example.invalid", handshake_timeout=0.05)
         self.assertEqual(result["error"]["category"], "handshake_timeout")
         self.assertEqual(result["connection"]["phase"], "handshake")
+
+    def test_alpn_selection_is_reported_when_negotiated(self):
+        class H2TlsSocket(FakeTlsSocket):
+            def selected_alpn_protocol(self):
+                return "h2"
+
+        class H2Context(FakeContext):
+            def wrap_socket(self, raw, server_hostname):
+                self.server_hostname = server_hostname
+                return H2TlsSocket()
+
+        context = H2Context()
+        with patched_network(context=context):
+            result = probe_module.probe("example.invalid", alpn=["h2", "http/1.1"])
+        self.assertEqual(result["tls"]["alpn"], "h2")
+        self.assertEqual(context.alpn_protocols, ["h2", "http/1.1"])
+
+    def test_rejects_invalid_alpn_lists(self):
+        for alpn in ([], [""], "h2", 5):
+            with self.subTest(alpn=alpn), self.assertRaises(ValueError):
+                probe_module.probe("example.com", alpn=alpn)
 
     def test_certificate_reports_validity_and_expiry(self):
         with patched_network():

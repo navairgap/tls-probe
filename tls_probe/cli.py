@@ -29,12 +29,15 @@ def main(argv: list[str] | None = None) -> int:
                         help="TCP connect deadline in seconds (default 3, max 30)")
     parser.add_argument("--handshake-timeout", type=positive_timeout, default=None,
                         help="TLS handshake deadline in seconds (default: same as --timeout)")
+    parser.add_argument("--alpn", default=None, metavar="PROTOCOLS",
+                        help="comma-separated ALPN protocols to offer, e.g. h2,http/1.1")
     parser.add_argument("--insecure", action="store_true",
                         help="disable certificate verification for diagnostics only")
     args = parser.parse_args(argv)
+    alpn = [name.strip() for name in args.alpn.split(",")] if args.alpn else None
     try:
         result = probe(args.host, args.port, args.timeout, args.handshake_timeout,
-                       args.insecure)
+                       args.insecure, alpn)
     except ValueError as exc:
         parser.error(str(exc))
     print(json.dumps(result, sort_keys=True, indent=2))

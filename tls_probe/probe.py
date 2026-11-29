@@ -112,11 +112,15 @@ def context_of(insecure: bool) -> ssl.SSLContext:
 
 
 def probe(host: str, port: int = 443, timeout: float = 3.0,
-          handshake_timeout: float | None = None, insecure: bool = False) -> dict[str, object]:
+          handshake_timeout: float | None = None, insecure: bool = False,
+          alpn: list[str] | None = None) -> dict[str, object]:
     """Perform one TLS handshake. Certificate verification is on by default."""
     hs_timeout = _validate_timeout("handshake_timeout", handshake_timeout) \
         if handshake_timeout is not None else timeout
     _validate(host, port, timeout, hs_timeout)
+    if alpn is not None and (not isinstance(alpn, list) or not alpn
+                             or not all(isinstance(p, str) and p for p in alpn)):
+        raise ValueError("alpn must be a non-empty list of protocol names")
 
     try:
         ip_literal: ipaddress.IPv4Address | ipaddress.IPv6Address | None = ipaddress.ip_address(host)
@@ -178,8 +182,11 @@ def probe(host: str, port: int = 443, timeout: float = 3.0,
     hs_deadline = time.monotonic() + hs_timeout
     sock.settimeout(max(hs_deadline - time.monotonic(), 0.001))
     handshake_start = time.monotonic()
+    context = context_of(insecure)
+    if alpn:
+        context.set_alpn_protocols(alpn)
     try:
-        with context_of(insecure).wrap_socket(sock, server_hostname=host) as tls:
+        with context.wrap_socket(sock, server_hostname=host) as tls:
             timings["handshake"] = _elapsed(handshake_start)
             timings["total"] = _elapsed(probe_start)
             cert = tls.getpeercert()
@@ -207,6 +214,7 @@ def probe(host: str, port: int = 443, timeout: float = 3.0,
                     "version": tls.version(),
                     "cipher": cipher[0],
                     "cipher_bits": cipher[2],
+                    "alpn": tls.selected_alpn_protocol(),
                 },
                 certificate=certificate,
                 error=None,
