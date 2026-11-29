@@ -25,12 +25,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--version", action="version", version=f"tls-probe {__version__}")
     parser.add_argument("host", help="one explicitly selected host or IP address")
     parser.add_argument("-p", "--port", type=int, default=443)
-    parser.add_argument("-t", "--timeout", type=positive_timeout, default=3.0)
+    parser.add_argument("-t", "--timeout", type=positive_timeout, default=3.0,
+                        help="TCP connect deadline in seconds (default 3, max 30)")
+    parser.add_argument("--handshake-timeout", type=positive_timeout, default=None,
+                        help="TLS handshake deadline in seconds (default: same as --timeout)")
     parser.add_argument("--insecure", action="store_true",
                         help="disable certificate verification for diagnostics only")
     args = parser.parse_args(argv)
     try:
-        result = probe(args.host, args.port, args.timeout, args.insecure)
+        result = probe(args.host, args.port, args.timeout, args.handshake_timeout,
+                       args.insecure)
     except ValueError as exc:
         parser.error(str(exc))
     print(json.dumps(result, sort_keys=True, indent=2))

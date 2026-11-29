@@ -1,3 +1,5 @@
+import socket
+import ssl
 import unittest
 from unittest.mock import patch
 
@@ -5,12 +7,28 @@ import tls_probe
 import tls_probe.probe as probe_module
 
 
-class FakeRawSocket:
-    def __enter__(self):
-        return self
+ADDRINFO_V4 = [(socket.AF_INET, socket.SOCK_STREAM, 0, "", ("192.0.2.1", 443))]
 
-    def __exit__(self, *args):
-        return False
+
+class FakeSocket:
+    """Stands in for the TCP socket; records timeouts and connections."""
+
+    def __init__(self, *args):
+        self.timeouts = []
+        self.connected_to = None
+        self.closed = False
+
+    def settimeout(self, value):
+        self.timeouts.append(value)
+
+    def connect(self, sockaddr):
+        self.connected_to = sockaddr
+
+    def getpeername(self):
+        return self.connected_to
+
+    def close(self):
+        self.closed = True
 
 
 class FakeTlsSocket:
@@ -44,14 +62,48 @@ class FakeContext:
         return FakeTlsSocket()
 
 
+class FailingContext:
+    def __init__(self, exc):
+        self.exc = exc
+
+    def wrap_socket(self, raw, server_hostname):
+        raise self.exc
+
+
+def patched_network(socket_factory=FakeSocket, addrinfo=ADDRINFO_V4, context=None):
+    """Patch resolver, sockets, and TLS context for a hermetic probe run."""
+    context = context or FakeContext()
+    resolve = patch.object(probe_module.socket, "getaddrinfo", return_value=addrinfo)
+    sockets = patch.object(probe_module.socket, "socket", side_effect=socket_factory)
+    tls_context = patch.object(probe_module.ssl, "create_default_context",
+                               return_value=context)
+
+    class _Patched:
+        def __enter__(self):
+            self.resolve = resolve.__enter__()
+            self.sockets = sockets.__enter__()
+            tls_context.__enter__()
+            return self
+
+        def __exit__(self, *args):
+            tls_context.__exit__(*args)
+            sockets.__exit__(*args)
+            resolve.__exit__(*args)
+            return False
+
+    return _Patched()
+
+
 class TlsProbeTests(unittest.TestCase):
     def test_validates_target_before_opening_socket(self):
         for host in ("", " example.com", "https://example.com", "user@example.com"):
             with self.subTest(host=host), self.assertRaises(ValueError):
                 probe_module.probe(host)
-        with patch.object(probe_module.socket, "create_connection") as connect:
+        with patch.object(probe_module.socket, "getaddrinfo") as resolve, \
+                patch.object(probe_module.socket, "socket") as connect:
             with self.assertRaises(ValueError):
                 probe_module.probe("example.com", port=65536)
+            resolve.assert_not_called()
             connect.assert_not_called()
 
     def test_rejects_nonfinite_and_boolean_timeouts(self):
@@ -59,40 +111,97 @@ class TlsProbeTests(unittest.TestCase):
             with self.subTest(timeout=timeout), self.assertRaises(ValueError):
                 probe_module.probe("example.com", timeout=timeout)
 
+    def test_rejects_invalid_handshake_timeout(self):
+        for timeout in (0, -5, float("inf")):
+            with self.subTest(timeout=timeout), self.assertRaises(ValueError):
+                probe_module.probe("example.com", handshake_timeout=timeout)
+
     def test_verified_success_returns_protocol_cipher_and_fingerprint(self):
-        with patch.object(probe_module.ssl, "create_default_context", return_value=FakeContext()):
-            with patch.object(probe_module.socket, "create_connection", return_value=FakeRawSocket()) as connect:
-                result = probe_module.probe("example.invalid", 443, 1.5)
+        made = []
+
+        def factory(*args):
+            made.append(FakeSocket(*args))
+            return made[-1]
+
+        with patched_network(socket_factory=factory):
+            result = probe_module.probe("example.invalid", 443, 1.5)
         self.assertEqual(result["status"], "success")
         self.assertEqual(result["schema_version"], 1)
         self.assertEqual(result["tls"]["version"], "TLSv1.3")
         self.assertEqual(result["tls"]["cipher_bits"], 128)
         self.assertEqual(result["verification"], "enabled")
-        self.assertEqual(connect.call_args.kwargs["timeout"], 1.5)
+        self.assertEqual(made[0].connected_to, ("192.0.2.1", 443))
+        self.assertTrue(all(value > 0 for value in made[0].timeouts))
         self.assertEqual(len(result["certificate"]["sha256_fingerprint"]), 64)
 
     def test_result_envelope_is_versioned(self):
-        with patch.object(probe_module.ssl, "create_default_context", return_value=FakeContext()):
-            with patch.object(probe_module.socket, "create_connection", return_value=FakeRawSocket()):
-                result = probe_module.probe("example.invalid", 443, 1.5)
+        with patched_network():
+            result = probe_module.probe("example.invalid", 443, 1.5)
         self.assertEqual(result["tool"], {"name": "tls-probe", "version": tls_probe.__version__})
         self.assertRegex(result["observed_at"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
-        self.assertEqual(result["target"], {"host": "example.invalid", "port": 443})
+        self.assertEqual(result["target"]["host"], "example.invalid")
+        self.assertEqual(result["target"]["port"], 443)
+        self.assertEqual(result["target"]["sni"], "example.invalid")
+        self.assertEqual(result["target"]["verification_name"], "example.invalid")
         self.assertIsNone(result["error"])
 
+    def test_success_records_connection_phases_and_address(self):
+        with patched_network():
+            result = probe_module.probe("example.invalid", 443, 1.5)
+        connection = result["connection"]
+        self.assertEqual(connection["phase"], "complete")
+        self.assertEqual(connection["resolved_address"], "192.0.2.1")
+        self.assertEqual(connection["address_family"], "ipv4")
+        self.assertIsInstance(connection["elapsed_ms"]["connect"], float)
+        self.assertIsInstance(connection["elapsed_ms"]["handshake"], float)
+        self.assertGreater(connection["elapsed_ms"]["total"], 0)
+
     def test_handshake_error_is_reported_as_data(self):
-        import ssl
-        with patch.object(probe_module.ssl, "create_default_context", return_value=FakeContext()):
-            with patch.object(probe_module.socket, "create_connection", side_effect=ssl.SSLError("bad handshake")):
-                result = probe_module.probe("example.invalid")
+        with patched_network(context=FailingContext(ssl.SSLError("bad handshake"))):
+            result = probe_module.probe("example.invalid")
         self.assertEqual(result["status"], "error")
         self.assertFalse(result["connected"])
         self.assertEqual(result["error"]["category"], "handshake_error")
+        self.assertEqual(result["connection"]["phase"], "handshake")
+
+    def test_dns_failure_is_reported_as_dns_error(self):
+        with patched_network() as network:
+            network.resolve.side_effect = socket.gaierror(8, "no such name")
+            result = probe_module.probe("missing.invalid")
+        self.assertEqual(result["error"]["category"], "dns_error")
+        self.assertEqual(result["connection"]["phase"], "resolve")
+
+    def test_refused_connection_is_reported_separately(self):
+        def refused(*args):
+            sock = FakeSocket(*args)
+            sock.connect = lambda sockaddr: (_ for _ in ()).throw(ConnectionRefusedError())
+            return sock
+
+        with patched_network(socket_factory=refused):
+            result = probe_module.probe("example.invalid")
+        self.assertEqual(result["error"]["category"], "connection_refused")
+        self.assertEqual(result["connection"]["phase"], "connect")
+
+    def test_connect_timeout_is_reported_separately(self):
+        def slow(*args):
+            sock = FakeSocket(*args)
+            sock.connect = lambda sockaddr: (_ for _ in ()).throw(TimeoutError("timed out"))
+            return sock
+
+        with patched_network(socket_factory=slow):
+            result = probe_module.probe("example.invalid", timeout=0.05)
+        self.assertEqual(result["error"]["category"], "connect_timeout")
+        self.assertEqual(result["connection"]["phase"], "connect")
+
+    def test_handshake_timeout_is_distinct_from_connect_timeout(self):
+        with patched_network(context=FailingContext(TimeoutError("handshake timed out"))):
+            result = probe_module.probe("example.invalid", handshake_timeout=0.05)
+        self.assertEqual(result["error"]["category"], "handshake_timeout")
+        self.assertEqual(result["connection"]["phase"], "handshake")
 
     def test_certificate_reports_validity_and_expiry(self):
-        with patch.object(probe_module.ssl, "create_default_context", return_value=FakeContext()):
-            with patch.object(probe_module.socket, "create_connection", return_value=FakeRawSocket()):
-                result = probe_module.probe("example.invalid", 443, 1.5)
+        with patched_network():
+            result = probe_module.probe("example.invalid", 443, 1.5)
         certificate = result["certificate"]
         self.assertEqual(certificate["subject"], "CN=example.invalid")
         self.assertEqual(certificate["issuer"], "CN=Example Test CA")
