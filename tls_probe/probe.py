@@ -203,13 +203,18 @@ def probe(host: str, port: int = 443, timeout: float = 3.0,
         raise ValueError("alpn must be a non-empty list of protocol names")
 
     try:
-        ip_literal: ipaddress.IPv4Address | ipaddress.IPv6Address | None = ipaddress.ip_address(host)
+        literal_candidate = host
+        if literal_candidate.startswith("[") and literal_candidate.endswith("]"):
+            literal_candidate = literal_candidate[1:-1]  # bracketed IPv6 literal
+        ip_literal: ipaddress.IPv4Address | ipaddress.IPv6Address | None = ipaddress.ip_address(literal_candidate)
     except ValueError:
         ip_literal = None
 
     # The verification identity is the operator's configured target unless an
     # explicit SNI override is supplied; overrides are always reported.
     verification_name = sni_name or host
+    if ip_literal is not None and sni_name is None:
+        verification_name = str(ip_literal)  # canonical literal, brackets removed
     # For IP literals no SNI is sent and the certificate must match the IP.
     sni = None if ip_literal is not None else verification_name
     timings: dict[str, float | None] = {"resolve": None, "connect": None,
@@ -221,7 +226,8 @@ def probe(host: str, port: int = 443, timeout: float = 3.0,
     try:
         resolve_start = time.monotonic()
         candidates = _resolve(host, ip_literal, port)
-        timings["resolve"] = _elapsed(resolve_start)
+        if ip_literal is None:  # literals skip resolution entirely
+            timings["resolve"] = _elapsed(resolve_start)
     except (socket.gaierror, OSError) as exc:
         timings["total"] = _elapsed(probe_start)
         return _error_result(host, port, insecure, sni, verification_name, "resolve", address, address_family,

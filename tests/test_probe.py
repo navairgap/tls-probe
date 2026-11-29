@@ -321,6 +321,32 @@ class TlsProbeTests(unittest.TestCase):
             with self.subTest(sni=sni), self.assertRaises(ValueError):
                 probe_module.probe("example.com", sni_name=sni)
 
+    def test_ip_literal_target_sends_no_sni_and_skips_dns(self):
+        made = []
+
+        def factory(*args):
+            made.append(FakeSocket(*args))
+            return made[-1]
+
+        with patched_network(socket_factory=factory) as network:
+            result = probe_module.probe("127.0.0.1", 443, 1.5)
+        self.assertIsNone(result["target"]["sni"])
+        self.assertEqual(result["target"]["verification_name"], "127.0.0.1")
+        self.assertEqual(result["target"]["host"], "127.0.0.1")
+        self.assertEqual(result["connection"]["resolved_address"], "127.0.0.1")
+        self.assertEqual(result["connection"]["address_family"], "ipv4")
+        self.assertIsNone(result["connection"]["elapsed_ms"]["resolve"])
+        self.assertEqual(made[0].connected_to, ("127.0.0.1", 443))
+
+    def test_ipv6_literal_is_normalized_from_bracketed_form(self):
+        with patched_network():
+            result = probe_module.probe("[::1]", 443, 1.5)
+        self.assertEqual(result["target"]["host"], "[::1]")
+        self.assertEqual(result["target"]["verification_name"], "::1")
+        self.assertIsNone(result["target"]["sni"])
+        self.assertEqual(result["connection"]["address_family"], "ipv6")
+        self.assertEqual(result["connection"]["resolved_address"], "::1")
+
     def test_certificate_reports_validity_and_expiry(self):
         with patched_network():
             result = probe_module.probe("example.invalid", 443, 1.5)
