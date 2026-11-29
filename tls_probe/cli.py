@@ -1,13 +1,22 @@
-"""Command-line interface for tls-probe."""
+"""Command-line interface for tls-probe.
+
+Exit codes: 0 successful probe, 1 probe failure, 2 invalid command line.
+"""
 from __future__ import annotations
 
 import argparse
 import json
 import math
 import os
+import sys
 
 from tls_probe import __version__
+from tls_probe.output import expiry_warnings, render_human
 from tls_probe.probe import probe
+
+EXIT_OK = 0
+EXIT_PROBE_FAILURE = 1
+EXIT_USAGE = 2
 
 
 def positive_timeout(value: str) -> float:
@@ -38,6 +47,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="override the SNI and hostname-verification identity for diagnostics")
     parser.add_argument("--insecure", action="store_true",
                         help="disable certificate verification for diagnostics only")
+    parser.add_argument("--json", action="store_true",
+                        help="emit the stable JSON document instead of a human summary")
     args = parser.parse_args(argv)
     if args.insecure and args.ca_file:
         parser.error("--ca-file cannot be combined with --insecure")
@@ -49,8 +60,14 @@ def main(argv: list[str] | None = None) -> int:
                        args.insecure, alpn, args.ca_file, args.sni)
     except ValueError as exc:
         parser.error(str(exc))
-    print(json.dumps(result, sort_keys=True, indent=2))
-    return 0 if result["status"] == "success" else 1
+
+    if args.json:
+        print(json.dumps(result, sort_keys=True, indent=2))
+    else:
+        print(render_human(result))
+    for warning in expiry_warnings(result):
+        print(warning, file=sys.stderr)
+    return EXIT_OK if result["status"] == "success" else EXIT_PROBE_FAILURE
 
 
 if __name__ == "__main__":
