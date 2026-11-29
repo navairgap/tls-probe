@@ -8,6 +8,7 @@ import socket
 import ssl
 
 from tls_probe import __version__
+from tls_probe.certinfo import format_name
 
 SCHEMA_VERSION = 1
 
@@ -22,17 +23,6 @@ def _validate(host: str, port: int, timeout: float) -> None:
     if (isinstance(timeout, bool) or not isinstance(timeout, (int, float))
             or not math.isfinite(timeout) or timeout <= 0 or timeout > 30):
         raise ValueError("timeout must be finite and between 0 and 30 seconds")
-
-
-def _name_parts(value: object) -> list[list[str]]:
-    parts: list[list[str]] = []
-    if isinstance(value, tuple):
-        for group in value:
-            if isinstance(group, tuple):
-                for pair in group:
-                    if isinstance(pair, tuple) and len(pair) == 2:
-                        parts.append([str(pair[0]), str(pair[1])])
-    return parts
 
 
 def _now_rfc3339() -> str:
@@ -77,8 +67,8 @@ def probe(host: str, port: int = 443, timeout: float = 3.0,
                         "cipher_bits": cipher[2],
                     },
                     certificate={
-                        "subject": _name_parts(cert.get("subject")),
-                        "issuer": _name_parts(cert.get("issuer")),
+                        "subject": format_name(cert.get("subject")),
+                        "issuer": format_name(cert.get("issuer")),
                         "not_before": cert.get("notBefore"),
                         "not_after": cert.get("notAfter"),
                         "subject_alt_names": [
