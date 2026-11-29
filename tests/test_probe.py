@@ -226,6 +226,20 @@ class TlsProbeTests(unittest.TestCase):
             with self.subTest(alpn=alpn), self.assertRaises(ValueError):
                 probe_module.probe("example.com", alpn=alpn)
 
+    def test_verdicts_hold_on_verified_success(self):
+        with patched_network():
+            result = probe_module.probe("example.invalid", 443, 1.5)
+        self.assertTrue(result["certificate"]["chain_valid"])
+        self.assertTrue(result["certificate"]["hostname_valid"])
+
+    def test_insecure_mode_leaves_verdicts_unknown(self):
+        with patched_network(), patch.object(probe_module, "context_of",
+                                             return_value=FakeContext()):
+            result = probe_module.probe("example.invalid", 443, 1.5, insecure=True)
+        self.assertEqual(result["verification"], "disabled")
+        self.assertIsNone(result["certificate"]["chain_valid"])
+        self.assertIsNone(result["certificate"]["hostname_valid"])
+
     def test_certificate_reports_validity_and_expiry(self):
         with patched_network():
             result = probe_module.probe("example.invalid", 443, 1.5)

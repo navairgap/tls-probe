@@ -201,6 +201,10 @@ def probe(host: str, port: int = 443, timeout: float = 3.0,
                     [str(kind), str(name)] for kind, name in cert.get("subjectAltName", ())
                 ],
                 "sha256_fingerprint": hashlib.sha256(der).hexdigest() if der else None,
+                # Verification passed: both checks hold. In insecure mode the
+                # verdicts are unknown, never a false negative.
+                "chain_valid": None if insecure else True,
+                "hostname_valid": None if insecure else True,
             }
             certificate.update(validity_fields(certificate))
             return _result(
