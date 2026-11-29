@@ -1,6 +1,6 @@
 # DNS resolution, SNI, and target identity (proposed)
 
-TLS-Probe is still a documentation-only design. This contract separates the
+This contract separates the
 operator's requested identity from the network address used for a connection.
 
 ## Keep the identities separate

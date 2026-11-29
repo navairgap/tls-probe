@@ -1,6 +1,6 @@
 # TLS connection and handshake deadlines (proposed)
 
-TLS probing should use finite, independently documented deadlines so a slow or unresponsive endpoint cannot hold a CLI process indefinitely.
+TLS probing uses finite, independently documented deadlines (implemented as of 1.0.0 with --timeout and --handshake-timeout) so a slow or unresponsive endpoint cannot hold a CLI process indefinitely.
 
 ## Deadline phases
 

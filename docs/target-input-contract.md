@@ -1,6 +1,6 @@
 # TLS target input contract (proposed)
 
-TLS-Probe accepts one explicitly selected endpoint. The input contract should be unambiguous before a CLI parser or network adapter is implemented.
+TLS-Probe accepts one explicitly selected endpoint. This input contract is implemented as of 1.0.0; validation happens before any DNS lookup or socket creation.
 
 ## Host and port
 
