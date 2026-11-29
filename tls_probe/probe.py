@@ -8,6 +8,7 @@ from __future__ import annotations
 import datetime as _dt
 import hashlib
 import ipaddress
+import re
 import math
 import os
 import socket
@@ -42,6 +43,24 @@ def _validate(host: str, port: int, timeout: float, handshake_timeout: float) ->
         raise ValueError("host must be a non-empty hostname or IP address")
     if any(ch.isspace() or ch in "/?#@" for ch in host):
         raise ValueError("host must not contain URL paths, credentials or whitespace")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in host):
+        raise ValueError("host must not contain control characters")
+    if ":" in host:
+        # Colons are only legitimate inside IPv6 literals; anything else is an
+        # embedded port or garbage and must be rejected before DNS.
+        candidate = host[1:-1] if host.startswith("[") and host.endswith("]") else host
+        try:
+            ipaddress.ip_address(candidate)
+        except ValueError as exc:
+            raise ValueError(
+                "host must not contain an embedded port; pass the port separately"
+            ) from exc
+    elif re.fullmatch(r"[0-9.]+", host):
+        # Dotted literals must parse as IPv4; never send them to DNS.
+        try:
+            ipaddress.IPv4Address(host)
+        except ValueError as exc:
+            raise ValueError(f"malformed IPv4 address literal: {host!r}") from exc
     if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
         raise ValueError("port must be an integer from 1 to 65535")
     _validate_timeout("timeout", timeout)
