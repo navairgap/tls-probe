@@ -5,6 +5,7 @@ import argparse
 import json
 import math
 
+from tls_probe import __version__
 from tls_probe.probe import probe
 
 
@@ -21,6 +22,7 @@ def positive_timeout(value: str) -> float:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="tls-probe", description="Inspect TLS on one explicitly supplied host and port.")
+    parser.add_argument("--version", action="version", version=f"tls-probe {__version__}")
     parser.add_argument("host", help="one explicitly selected host or IP address")
     parser.add_argument("-p", "--port", type=int, default=443)
     parser.add_argument("-t", "--timeout", type=positive_timeout, default=3.0)
