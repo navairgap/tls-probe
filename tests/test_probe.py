@@ -1,6 +1,7 @@
 import unittest
 from unittest.mock import patch
 
+import tls_probe
 import tls_probe.probe as probe_module
 
 
@@ -62,20 +63,31 @@ class TlsProbeTests(unittest.TestCase):
         with patch.object(probe_module.ssl, "create_default_context", return_value=FakeContext()):
             with patch.object(probe_module.socket, "create_connection", return_value=FakeRawSocket()) as connect:
                 result = probe_module.probe("example.invalid", 443, 1.5)
-        self.assertTrue(result["ok"])
-        self.assertEqual(result["tls_version"], "TLSv1.3")
-        self.assertEqual(result["cipher_bits"], 128)
+        self.assertEqual(result["status"], "success")
+        self.assertEqual(result["schema_version"], 1)
+        self.assertEqual(result["tls"]["version"], "TLSv1.3")
+        self.assertEqual(result["tls"]["cipher_bits"], 128)
         self.assertEqual(result["verification"], "enabled")
         self.assertEqual(connect.call_args.kwargs["timeout"], 1.5)
         self.assertEqual(len(result["certificate"]["sha256_fingerprint"]), 64)
+
+    def test_result_envelope_is_versioned(self):
+        with patch.object(probe_module.ssl, "create_default_context", return_value=FakeContext()):
+            with patch.object(probe_module.socket, "create_connection", return_value=FakeRawSocket()):
+                result = probe_module.probe("example.invalid", 443, 1.5)
+        self.assertEqual(result["tool"], {"name": "tls-probe", "version": tls_probe.__version__})
+        self.assertRegex(result["observed_at"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+        self.assertEqual(result["target"], {"host": "example.invalid", "port": 443})
+        self.assertIsNone(result["error"])
 
     def test_handshake_error_is_reported_as_data(self):
         import ssl
         with patch.object(probe_module.ssl, "create_default_context", return_value=FakeContext()):
             with patch.object(probe_module.socket, "create_connection", side_effect=ssl.SSLError("bad handshake")):
                 result = probe_module.probe("example.invalid")
-        self.assertFalse(result["ok"])
-        self.assertEqual(result["category"], "connection_or_handshake")
+        self.assertEqual(result["status"], "error")
+        self.assertFalse(result["connected"])
+        self.assertEqual(result["error"]["category"], "connection_or_handshake")
 
 
 if __name__ == "__main__":

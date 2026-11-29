@@ -1,10 +1,15 @@
 """Core TLS probe: one handshake against one explicitly selected endpoint."""
 from __future__ import annotations
 
+import datetime as _dt
 import hashlib
 import math
 import socket
 import ssl
+
+from tls_probe import __version__
+
+SCHEMA_VERSION = 1
 
 
 def _validate(host: str, port: int, timeout: float) -> None:
@@ -30,6 +35,23 @@ def _name_parts(value: object) -> list[list[str]]:
     return parts
 
 
+def _now_rfc3339() -> str:
+    return _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _result(host: str, port: int, insecure: bool, **fields: object) -> dict[str, object]:
+    """Assemble the versioned result envelope shared by all outcomes."""
+    result: dict[str, object] = {
+        "schema_version": SCHEMA_VERSION,
+        "tool": {"name": "tls-probe", "version": __version__},
+        "observed_at": _now_rfc3339(),
+        "target": {"host": host, "port": port},
+        "verification": "disabled" if insecure else "enabled",
+    }
+    result.update(fields)
+    return result
+
+
 def probe(host: str, port: int = 443, timeout: float = 3.0,
           insecure: bool = False) -> dict[str, object]:
     """Perform one TLS handshake. Certificate verification is on by default."""
@@ -45,15 +67,16 @@ def probe(host: str, port: int = 443, timeout: float = 3.0,
                 cert = tls.getpeercert()
                 der = tls.getpeercert(binary_form=True)
                 cipher = tls.cipher() or (None, None, None)
-                return {
-                    "ok": True,
-                    "target": host,
-                    "port": port,
-                    "verification": "disabled" if insecure else "enabled",
-                    "tls_version": tls.version(),
-                    "cipher": cipher[0],
-                    "cipher_bits": cipher[2],
-                    "certificate": {
+                return _result(
+                    host, port, insecure,
+                    status="success",
+                    connected=True,
+                    tls={
+                        "version": tls.version(),
+                        "cipher": cipher[0],
+                        "cipher_bits": cipher[2],
+                    },
+                    certificate={
                         "subject": _name_parts(cert.get("subject")),
                         "issuer": _name_parts(cert.get("issuer")),
                         "not_before": cert.get("notBefore"),
@@ -63,14 +86,21 @@ def probe(host: str, port: int = 443, timeout: float = 3.0,
                         ],
                         "sha256_fingerprint": hashlib.sha256(der).hexdigest() if der else None,
                     },
-                }
+                    error=None,
+                )
     except ssl.SSLCertVerificationError as exc:
-        return {"ok": False, "target": host, "port": port,
-                "category": "certificate_validation", "error": str(exc),
-                "verification": "enabled"}
+        return _result(
+            host, port, insecure=False,
+            status="error",
+            connected=False,
+            certificate=None,
+            error={"category": "certificate_validation", "message": str(exc)},
+        )
     except (OSError, ssl.SSLError) as exc:
-        return {"ok": False, "target": host, "port": port,
-                "category": "connection_or_handshake", "error": str(exc),
-                "verification": "disabled" if insecure else "enabled"}
-
-
+        return _result(
+            host, port, insecure,
+            status="error",
+            connected=False,
+            certificate=None,
+            error={"category": "connection_or_handshake", "message": str(exc)},
+        )

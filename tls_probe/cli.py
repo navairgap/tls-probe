@@ -34,7 +34,7 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as exc:
         parser.error(str(exc))
     print(json.dumps(result, sort_keys=True, indent=2))
-    return 0 if result["ok"] else 1
+    return 0 if result["status"] == "success" else 1
 
 
 if __name__ == "__main__":
