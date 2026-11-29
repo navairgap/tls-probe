@@ -9,17 +9,21 @@ import datetime as _dt
 import hashlib
 import ipaddress
 import math
+import os
 import socket
 import ssl
+import tempfile
 import time
 
 from tls_probe import __version__
 from tls_probe.certinfo import format_name, validity_fields
 from tls_probe.errors import (
+    HOSTNAME_MISMATCH,
     classify_certificate_error,
     classify_transport_error,
     make_error,
 )
+from tls_probe.hostmatch import certificate_identity, matches
 
 SCHEMA_VERSION = 1
 _MAX_TIMEOUT = 30.0
@@ -64,8 +68,8 @@ def _result(host: str, port: int, insecure: bool, sni: str | None,
 
 def _error_result(host: str, port: int, insecure: bool, sni: str | None, phase: str,
                   address: str | None, address_family: str | None,
-                  timings: dict[str, float | None],
-                  error: dict[str, object]) -> dict[str, object]:
+                  timings: dict[str, float | None], error: dict[str, object],
+                  certificate: dict | None = None) -> dict[str, object]:
     return _result(
         host, port, insecure, sni,
         status="error",
@@ -77,7 +81,7 @@ def _error_result(host: str, port: int, insecure: bool, sni: str | None, phase: 
             "elapsed_ms": timings,
         },
         tls=None,
-        certificate=None,
+        certificate=certificate,
         error=error,
     )
 
@@ -89,6 +93,69 @@ def _elapsed(start: float) -> float:
 def _round_timings(timings: dict[str, float | None]) -> dict[str, float | None]:
     return {key: (round(value, 1) if value is not None else None)
             for key, value in timings.items()}
+
+
+def _decode_der(der: bytes) -> dict | None:
+    """Decode a DER certificate with the only stdlib DER parser available.
+
+    ssl._ssl._test_decode_cert is a private but long-stable helper; when it is
+    missing the output simply reports no certificate rather than failing.
+    """
+    decoder = getattr(getattr(ssl, "_ssl", None), "_test_decode_cert", None)
+    if decoder is None or not der:
+        return None
+    path = None
+    try:
+        handle, path = tempfile.mkstemp(suffix=".pem")
+        with os.fdopen(handle, "wb") as pem:
+            pem.write(ssl.DER_cert_to_PEM_cert(der))
+        return decoder(path)
+    except Exception:
+        return None
+    finally:
+        if path:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+
+
+def _fetch_presented(host: str, port: int, connect_timeout: float,
+                     handshake_timeout: float) -> tuple[dict, bytes] | None:
+    """One diagnostic reconnect with verification disabled to capture the peer
+    certificate the server actually presented. Never used as evidence of trust."""
+    try:
+        with socket.create_connection((host, port), timeout=connect_timeout) as raw:
+            raw.settimeout(handshake_timeout)
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            context.check_hostname = False
+            context.verify_mode = ssl.CERT_NONE
+            with context.wrap_socket(raw, server_hostname=host) as tls:
+                der = tls.getpeercert(binary_form=True)
+                return _decode_der(der), der
+    except (OSError, ssl.SSLError):
+        return None
+
+
+def _presented_verdict(presented: tuple[dict, bytes], category: str,
+                       host: str) -> dict[str, object]:
+    """Certificate details from the presented peer certificate, plus verdicts."""
+    parsed, der = presented
+    sans, common_name = certificate_identity(parsed)
+    certificate: dict[str, object] = {
+        "subject": format_name(parsed.get("subject")),
+        "issuer": format_name(parsed.get("issuer")),
+        "not_before": parsed.get("notBefore"),
+        "not_after": parsed.get("notAfter"),
+        "subject_alt_names": [[kind, value] for kind, value in sans],
+        "sha256_fingerprint": hashlib.sha256(der).hexdigest() if der else None,
+        # A hostname-only failure is the one case where the chain itself
+        # verified fine; every other certificate category fails the chain.
+        "chain_valid": category == HOSTNAME_MISMATCH,
+        "hostname_valid": matches(sans, common_name, host),
+    }
+    certificate.update(validity_fields(certificate))
+    return certificate
 
 
 def _resolve(host: str, ip_literal: ipaddress.IPv4Address | ipaddress.IPv6Address | None,
@@ -226,9 +293,12 @@ def probe(host: str, port: int = 443, timeout: float = 3.0,
     except ssl.SSLCertVerificationError as exc:
         timings["handshake"] = _elapsed(handshake_start)
         timings["total"] = _elapsed(probe_start)
+        category = classify_certificate_error(exc)
+        presented = _fetch_presented(host, port, timeout, hs_timeout)
+        certificate = _presented_verdict(presented, category, host) if presented else None
         return _error_result(host, port, insecure, sni, "handshake", address, address_family,
-                             _round_timings(timings),
-                             make_error(classify_certificate_error(exc), str(exc)))
+                             _round_timings(timings), make_error(category, str(exc)),
+                             certificate=certificate)
     except (ssl.SSLError, TimeoutError, socket.timeout, OSError) as exc:
         timings["handshake"] = _elapsed(handshake_start)
         timings["total"] = _elapsed(probe_start)

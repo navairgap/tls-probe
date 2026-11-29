@@ -69,11 +69,13 @@ class FakeContext:
 
 
 class FailingContext:
+    """TLS context whose handshakes fail; accepts an exception or a factory."""
+
     def __init__(self, exc):
         self.exc = exc
 
     def wrap_socket(self, raw, server_hostname):
-        raise self.exc
+        raise self.exc() if callable(self.exc) else self.exc
 
 
 def patched_network(socket_factory=FakeSocket, addrinfo=ADDRINFO_V4, context=None):
@@ -239,6 +241,60 @@ class TlsProbeTests(unittest.TestCase):
         self.assertEqual(result["verification"], "disabled")
         self.assertIsNone(result["certificate"]["chain_valid"])
         self.assertIsNone(result["certificate"]["hostname_valid"])
+
+    def test_verification_failure_reports_presented_certificate(self):
+        presented = ({
+            "subject": ((("commonName", "wrong.name"),),),
+            "issuer": ((("commonName", "Example Test CA"),),),
+            "notBefore": "Jan  1 00:00:00 2026 GMT",
+            "notAfter": "Jan  1 00:00:00 2027 GMT",
+            "subjectAltName": (("DNS", "wrong.name"),),
+        }, b"synthetic-der")
+
+        def hostname_mismatch(*args, **kwargs):
+            exc = ssl.SSLCertVerificationError(
+                "certificate verify failed: hostname mismatch")
+            exc.verify_code = 62
+            exc.verify_message = "hostname mismatch"
+            raise exc
+
+        with patched_network(), patch.object(probe_module, "context_of",
+                                             return_value=FailingContext(hostname_mismatch)), \
+                patch.object(probe_module, "_fetch_presented", return_value=presented):
+            result = probe_module.probe("example.invalid", 443, 1.5)
+        self.assertEqual(result["error"]["category"], "hostname_mismatch")
+        certificate = result["certificate"]
+        self.assertEqual(certificate["subject"], "CN=wrong.name")
+        self.assertFalse(certificate["hostname_valid"])
+        # A hostname-only failure leaves the chain verdict intact.
+        self.assertTrue(certificate["chain_valid"])
+        self.assertFalse(certificate["expired"])
+
+    def test_untrusted_chain_reports_chain_invalid_and_hostname_verdict(self):
+        presented = ({
+            "subject": ((("commonName", "example.invalid"),),),
+            "issuer": ((("commonName", "Example Test CA"),),),
+            "notBefore": "Jan  1 00:00:00 2026 GMT",
+            "notAfter": "Jan  1 00:00:00 2027 GMT",
+            "subjectAltName": (("DNS", "example.invalid"),),
+        }, b"synthetic-der")
+
+        def untrusted(*args, **kwargs):
+            exc = ssl.SSLCertVerificationError(
+                "certificate verify failed: self-signed certificate in chain")
+            exc.verify_code = 19
+            exc.verify_message = "self-signed certificate in certificate chain"
+            raise exc
+
+        with patched_network(), patch.object(probe_module, "context_of",
+                                             return_value=FailingContext(untrusted)), \
+                patch.object(probe_module, "_fetch_presented", return_value=presented):
+            result = probe_module.probe("example.invalid", 443, 1.5)
+        self.assertEqual(result["error"]["category"], "certificate_untrusted")
+        certificate = result["certificate"]
+        self.assertFalse(certificate["chain_valid"])
+        # The name matches; only trust failed.
+        self.assertTrue(certificate["hostname_valid"])
 
     def test_certificate_reports_validity_and_expiry(self):
         with patched_network():
