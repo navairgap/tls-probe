@@ -1,6 +1,6 @@
 # TLS probe JSON output schema v1 (proposed)
 
-The first machine-readable output should be a stable contract rather than a dump of library-specific objects. This schema is a design proposal; no CLI implementation is implied.
+The machine-readable output is a stable contract rather than a dump of library-specific objects. Implemented as schema version 1 in tls-probe 1.0.0.
 
 ## Top-level fields
 

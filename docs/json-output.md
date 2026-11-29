@@ -1,6 +1,6 @@
 # TLS probe JSON output (draft v1)
 
-This is the proposed machine-readable output contract. The probe remains design-stage until implementation and fixture tests are added.
+This is the implemented machine-readable output contract as of tls-probe 1.0.0. Request it with `--json`.
 
 ## Example
 
