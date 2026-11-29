@@ -8,7 +8,7 @@ import socket
 import ssl
 
 from tls_probe import __version__
-from tls_probe.certinfo import format_name
+from tls_probe.certinfo import format_name, validity_fields
 
 SCHEMA_VERSION = 1
 
@@ -57,6 +57,17 @@ def probe(host: str, port: int = 443, timeout: float = 3.0,
                 cert = tls.getpeercert()
                 der = tls.getpeercert(binary_form=True)
                 cipher = tls.cipher() or (None, None, None)
+                certificate = {
+                    "subject": format_name(cert.get("subject")),
+                    "issuer": format_name(cert.get("issuer")),
+                    "not_before": cert.get("notBefore"),
+                    "not_after": cert.get("notAfter"),
+                    "subject_alt_names": [
+                        [str(kind), str(name)] for kind, name in cert.get("subjectAltName", ())
+                    ],
+                    "sha256_fingerprint": hashlib.sha256(der).hexdigest() if der else None,
+                }
+                certificate.update(validity_fields(certificate))
                 return _result(
                     host, port, insecure,
                     status="success",
@@ -66,16 +77,7 @@ def probe(host: str, port: int = 443, timeout: float = 3.0,
                         "cipher": cipher[0],
                         "cipher_bits": cipher[2],
                     },
-                    certificate={
-                        "subject": format_name(cert.get("subject")),
-                        "issuer": format_name(cert.get("issuer")),
-                        "not_before": cert.get("notBefore"),
-                        "not_after": cert.get("notAfter"),
-                        "subject_alt_names": [
-                            [str(kind), str(name)] for kind, name in cert.get("subjectAltName", ())
-                        ],
-                        "sha256_fingerprint": hashlib.sha256(der).hexdigest() if der else None,
-                    },
+                    certificate=certificate,
                     error=None,
                 )
     except ssl.SSLCertVerificationError as exc:

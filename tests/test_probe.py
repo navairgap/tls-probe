@@ -89,6 +89,19 @@ class TlsProbeTests(unittest.TestCase):
         self.assertFalse(result["connected"])
         self.assertEqual(result["error"]["category"], "connection_or_handshake")
 
+    def test_certificate_reports_validity_and_expiry(self):
+        with patch.object(probe_module.ssl, "create_default_context", return_value=FakeContext()):
+            with patch.object(probe_module.socket, "create_connection", return_value=FakeRawSocket()):
+                result = probe_module.probe("example.invalid", 443, 1.5)
+        certificate = result["certificate"]
+        self.assertEqual(certificate["subject"], "CN=example.invalid")
+        self.assertEqual(certificate["issuer"], "CN=Example Test CA")
+        self.assertEqual(certificate["not_before_utc"], "2026-01-01T00:00:00Z")
+        self.assertEqual(certificate["not_after_utc"], "2027-01-01T00:00:00Z")
+        self.assertIsInstance(certificate["days_remaining"], int)
+        self.assertFalse(certificate["expired"])
+        self.assertEqual(certificate["subject_alt_names"], [["DNS", "example.invalid"]])
+
 
 if __name__ == "__main__":
     unittest.main()
