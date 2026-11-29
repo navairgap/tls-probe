@@ -11,8 +11,9 @@ import os
 import sys
 
 from tls_probe import __version__
-from tls_probe.output import expiry_warnings, render_human
+from tls_probe.output import expiry_warnings, render_human, render_scan_human
 from tls_probe.probe import probe
+from tls_probe.versionscan import scan_versions
 
 EXIT_OK = 0
 EXIT_PROBE_FAILURE = 1
@@ -49,24 +50,36 @@ def main(argv: list[str] | None = None) -> int:
                         help="disable certificate verification for diagnostics only")
     parser.add_argument("--json", action="store_true",
                         help="emit the stable JSON document instead of a human summary")
+    parser.add_argument("--scan-versions", action="store_true",
+                        help="probe TLS 1.0-1.3 support with one handshake per version")
     args = parser.parse_args(argv)
     if args.insecure and args.ca_file:
         parser.error("--ca-file cannot be combined with --insecure")
     if args.ca_file and not os.path.isfile(args.ca_file):
         parser.error(f"--ca-file: no such file: {args.ca_file}")
+    if args.scan_versions and (args.ca_file or args.alpn or args.sni or args.insecure):
+        parser.error("--scan-versions runs with verification disabled; "
+                     "do not combine it with --ca-file, --alpn, --sni or --insecure")
     alpn = [name.strip() for name in args.alpn.split(",")] if args.alpn else None
     try:
-        result = probe(args.host, args.port, args.timeout, args.handshake_timeout,
-                       args.insecure, alpn, args.ca_file, args.sni)
+        if args.scan_versions:
+            result = scan_versions(args.host, args.port, args.timeout, args.handshake_timeout)
+        else:
+            result = probe(args.host, args.port, args.timeout, args.handshake_timeout,
+                           args.insecure, alpn, args.ca_file, args.sni)
     except ValueError as exc:
         parser.error(str(exc))
 
     if args.json:
         print(json.dumps(result, sort_keys=True, indent=2))
+    elif result.get("type") == "version_scan":
+        print(render_scan_human(result))
     else:
         print(render_human(result))
     for warning in expiry_warnings(result):
         print(warning, file=sys.stderr)
+    if result.get("type") == "version_scan":
+        return EXIT_OK if result["reachable"] else EXIT_PROBE_FAILURE
     return EXIT_OK if result["status"] == "success" else EXIT_PROBE_FAILURE
 
 

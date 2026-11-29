@@ -70,6 +70,20 @@ def render_human(result: dict[str, object]) -> str:
     return "\n".join(lines)
 
 
+def render_scan_human(result: dict[str, object]) -> str:
+    """Render a version-scan document as a compact table."""
+    target = result["target"]
+    lines = [f"tls-probe {result['tool']['version']}: {target['host']}:{target['port']}"
+             " (protocol version scan; verification disabled)"]
+    for entry in result["results"]:
+        if entry["supported"]:
+            detail = " / ".join(str(v) for v in (entry["negotiated"], entry["cipher"]) if v)
+            lines.append(f"  {entry['version']:<9} supported     {detail}")
+        else:
+            lines.append(f"  {entry['version']:<9} not supported {entry['category']}")
+    return "\n".join(lines)
+
+
 def expiry_warnings(result: dict[str, object]) -> list[str]:
     """Warnings about certificate expiry; printed to stderr in every mode."""
     certificate = result.get("certificate") or {}
