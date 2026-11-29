@@ -168,19 +168,19 @@ def _resolve(host: str, ip_literal: ipaddress.IPv4Address | ipaddress.IPv6Addres
     return socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
 
 
-def context_of(insecure: bool) -> ssl.SSLContext:
+def context_of(insecure: bool, ca_file: str | None = None) -> ssl.SSLContext:
     """Build the client context; verification is enabled unless explicitly insecure."""
     if insecure:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         context.check_hostname = False
         context.verify_mode = ssl.CERT_NONE
         return context
-    return ssl.create_default_context()
+    return ssl.create_default_context(cafile=ca_file)
 
 
 def probe(host: str, port: int = 443, timeout: float = 3.0,
           handshake_timeout: float | None = None, insecure: bool = False,
-          alpn: list[str] | None = None) -> dict[str, object]:
+          alpn: list[str] | None = None, ca_file: str | None = None) -> dict[str, object]:
     """Perform one TLS handshake. Certificate verification is on by default."""
     hs_timeout = _validate_timeout("handshake_timeout", handshake_timeout) \
         if handshake_timeout is not None else timeout
@@ -249,7 +249,7 @@ def probe(host: str, port: int = 443, timeout: float = 3.0,
     hs_deadline = time.monotonic() + hs_timeout
     sock.settimeout(max(hs_deadline - time.monotonic(), 0.001))
     handshake_start = time.monotonic()
-    context = context_of(insecure)
+    context = context_of(insecure, ca_file)
     if alpn:
         context.set_alpn_protocols(alpn)
     try:

@@ -296,6 +296,16 @@ class TlsProbeTests(unittest.TestCase):
         # The name matches; only trust failed.
         self.assertTrue(certificate["hostname_valid"])
 
+    def test_ca_file_reaches_context_construction(self):
+        with patched_network(), patch.object(
+                probe_module.ssl, "create_default_context",
+                return_value=FakeContext()) as context_factory:
+            result = probe_module.probe("example.invalid", 443, 1.5,
+                                        ca_file="/tmp/test-ca.pem")
+        self.assertEqual(result["status"], "success")
+        self.assertEqual(context_factory.call_args.kwargs.get("cafile"),
+                         "/tmp/test-ca.pem")
+
     def test_certificate_reports_validity_and_expiry(self):
         with patched_network():
             result = probe_module.probe("example.invalid", 443, 1.5)
