@@ -9,6 +9,7 @@ import ssl
 
 from tls_probe import __version__
 from tls_probe.certinfo import format_name, validity_fields
+from tls_probe.errors import classify_certificate_error, classify_transport_error, make_error
 
 SCHEMA_VERSION = 1
 
@@ -52,7 +53,17 @@ def probe(host: str, port: int = 443, timeout: float = 3.0,
         context.verify_mode = ssl.CERT_NONE
 
     try:
-        with socket.create_connection((host, port), timeout=timeout) as raw:
+        raw = socket.create_connection((host, port), timeout=timeout)
+    except (TimeoutError, socket.timeout, socket.gaierror, ConnectionRefusedError, OSError) as exc:
+        return _result(
+            host, port, insecure,
+            status="error",
+            connected=False,
+            certificate=None,
+            error=make_error(classify_transport_error(exc, "connect"), str(exc)),
+        )
+    try:
+        with raw:
             with context.wrap_socket(raw, server_hostname=host) as tls:
                 cert = tls.getpeercert()
                 der = tls.getpeercert(binary_form=True)
@@ -82,17 +93,17 @@ def probe(host: str, port: int = 443, timeout: float = 3.0,
                 )
     except ssl.SSLCertVerificationError as exc:
         return _result(
-            host, port, insecure=False,
+            host, port, insecure,
             status="error",
             connected=False,
             certificate=None,
-            error={"category": "certificate_validation", "message": str(exc)},
+            error=make_error(classify_certificate_error(exc), str(exc)),
         )
-    except (OSError, ssl.SSLError) as exc:
+    except (ssl.SSLError, TimeoutError, socket.timeout, OSError) as exc:
         return _result(
             host, port, insecure,
             status="error",
             connected=False,
             certificate=None,
-            error={"category": "connection_or_handshake", "message": str(exc)},
+            error=make_error(classify_transport_error(exc, "handshake"), str(exc)),
         )

@@ -87,7 +87,7 @@ class TlsProbeTests(unittest.TestCase):
                 result = probe_module.probe("example.invalid")
         self.assertEqual(result["status"], "error")
         self.assertFalse(result["connected"])
-        self.assertEqual(result["error"]["category"], "connection_or_handshake")
+        self.assertEqual(result["error"]["category"], "handshake_error")
 
     def test_certificate_reports_validity_and_expiry(self):
         with patch.object(probe_module.ssl, "create_default_context", return_value=FakeContext()):
